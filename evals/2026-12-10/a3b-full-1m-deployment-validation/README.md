@@ -1,5 +1,5 @@
 # Halocline on one RTX 4090: a full deployment validation
-## Qwen4-35B-A3B UD-Q8_K_XL served at its native 1,048,576: measurements, gates, and operational evidence
+## Qwen4-35B-A3B UD-Q8_K_XL served with k8v4 at ~900K depth (native 1,048,576 window configured; 1M kv-resident pilot unrun): measurements, gates, and operational evidence
 
 > A contributor's run on the author's own RTX 4090 and WSL2 host, not a maintainer run. The figures are the author's report until reproduced here.
 
@@ -11,27 +11,27 @@ Every number below names its run, its command, or its artifact path. Where the f
 
 ## 0. The summary a maintainer would want first
 
-A single consumer 4090 serves this model family at its **full 1,048,576-token context**, with the quality floor measured end-to-end:
+A single consumer 4090 serves this model family with k8v4 to ~900K depth (native 1,048,576 window configured; the 1M kv-resident pilot unrun), with the quality measured end-to-end:
 
 | Question | Answer | Run |
 |---|---|---|
-| Can it prefill at 1M? | **6,062 t/s** on a 900,065-token cold prompt, the first 1M-scale prefill numbers for this family (upstream ceiling was 500K) | 1M probe, 2026-12-09 |
-| Can it decode at 1M? | **71 t/s** at ~900K depth (expert-cache hit 48.4%, MTP drafts 92% accepted) | same |
-| Does it *retrieve* at 1M? | Yes: a unique codeword buried at ~750K depth came back **exactly** | same |
+| Can it prefill at 1M-scale? | **6,062 t/s** on a 900,065-token cold prompt, the first 1M-scale prefill numbers for this family (upstream ceiling was 500K) | 1M probe, 2026-12-09 |
+| Can it decode at 1M-scale? | **71 t/s** at ~900K depth (expert-cache hit 48.4%, MTP drafts 92% accepted) | same |
+| Does it *retrieve* at 1M-scale? | Yes: a unique codeword buried at ~750K depth came back **exactly** | same |
 | Does it retrieve at gate depth? | **RULER 45/45 perfect** at 32K/131K/262K, the suite's first on-card run | gates window, 2026-12-09 |
-| Does the KV format drift with depth? | k8v4 mean KLD 0.0135 @32K / 0.0166 @262K; both arms sit below the 0.0175 arithmetic-change floor (a noise reference, not an allowance; issue #42), and the k8v4-over-int8 delta (+0.0032 / +0.0056, z 6.8) is a real cost. Median flat; tail-only rise | KLD window, 2026-12-10 |
+| Does the KV format drift with depth? | k8v4 mean KLD 0.0135 @32K / 0.0166 @262K; the k8v4-over-int8 delta (+0.0032 / +0.0056) is a real cost in direction, confidence pending a per-window recompute (§3.5); the 0.0175 floor is a 512-token / other-corpus reference, not a depth anchor (§3.3). Median flat; tail-only rise | KLD window, 2026-12-10 |
 | Do long generations loop? | **k8v4 does not degenerate worse than the fp16 reference**: at 262K it loops *significantly less* (−25 pp, hi95 −0.0625, PASS). The absolute greedy rates (44–69%, both arms) are the greedy×wikitext setup's pathology, not a KV property | loops window, 2026-12-10 |
-| Formal k8v4-vs-int8 verdict? | **FAIL vs the provisional limits** (7 KLD checks, real at z ≈ 6.8; the 3 loops checks are *inconclusive* at n=4, not resolved, not failures), with real deltas (z ≈ 6.7–6.9): +0.0032–0.0056 mean KLD over int8, depth-growth 1.22× vs 1.06×. But absolute drift stays at/below the arithmetic floor, depth top-1 is equal-or-better, and the limits are the docs' own "recalibrate against the first on-card main baseline", which this run now provides (§3.5) | pair gate, 2026-12-10 |
+| Formal k8v4-vs-int8 verdict? | **FAIL vs the provisional limits** (7 KLD checks; the 3 loops checks are *inconclusive* at n=4, not resolved, not failures), deltas +0.0032–0.0056 mean KLD over int8, depth-growth 1.22× vs 1.06×. The direction is credible; the z ≈ 6.7–6.9 assumes independent rows and is inflated by the 4-window clustering (§3.5). But depth top-1 is equal-or-better, and the limits are the docs' own "recalibrate against the first on-card main baseline", which this run now provides (§3.5) | pair gate, 2026-12-10 |
 | Does the conversation survive a restart? | Yes: **331,146 of 336,743 tokens restored from disk after a full machine reboot** (prefill 3.8 s) | park experiment + reboot, 2026-12-09/10 |
 | Vision / video? | Vision smoke passed ("Red", 1 s); video **on** after the FFmpeg lib fix | smokes, 2026-12-09/10 |
 
-**The format thesis, confirmed with its price tagged:** k8v4 (exact-int8 K + Hadamard-rotated 4-bit V, 816 B/cell) is what makes 1M possible on 24 GB: 0.80× int8's KV buys expert residency (93% vs 86% at 500K, evals/2026-12-04/qwen4-a3b-kv), which buys decode speed at depth (+4.7% at 500K), at a measured cost over int8 of **+0.003–0.006 mean KLD that stays inside the arithmetic-floor envelope** (§3.5). int8 at depth is, in that eval's own words, "the slowest of the three and has no quality advantage over k8v4"; int8 does not fit 1M on this card at all.
+**The format thesis, confirmed with its price tagged:** k8v4 (exact-int8 K + Hadamard-rotated 4-bit V, 816 B/cell) is what makes 1M possible on 24 GB: 0.80× int8's KV buys expert residency (93% vs 86% at 500K, evals/2026-12-04/qwen4-a3b-kv), which buys decode speed at depth (+4.7% at 500K), at a measured cost over int8 of **+0.003–0.006 mean KLD** (§3.5). int8 at depth is, in that eval's own words, "the slowest of the three and has no quality advantage over k8v4"; int8 does not fit 1M on this card at all.
 
 ---
 
 ## 1. Environment
 
-- **Card/host**: RTX 4090 24 GB (sm_89), 64 GB host RAM; `.wslconfig` caps the WSL2 VM at 52 GB (usable slightly under the cap after WSL overhead). The Q8 pack loads as **36.0 GiB** (boot log `cuda0=21.2GiB ram=14.8GiB`): 21.2 GiB on the card, 14.8 GiB pinned in host RAM, **not 52 GB**; the 52 GB is the VM ceiling, not pack usage. At 1M context the k8v4 KV cache (≈10.7 GiB) is added elastically (hot pages in VRAM, the rest streamed from RAM inside the VM budget), so the full 1M footprint stays within the VM's 52 GB limit plus the card's 24 GiB, expert cache and KV sharing VRAM through the elastic tier. Storage: two NVMe Samsungs (990 PRO 2 TB + 256 GB); **no rotational disk exists**. The boot warning "n-gram table on a rotational disk (sdd)" is a WSL2 virtual-block `rota=1` artifact (measured: 2.0 GB/s sequential from the volume; verdict: keep `--ple-io direct`).
+- **Card/host**: RTX 4090 24 GB (sm_89), 64 GB host RAM; `.wslconfig` caps the WSL2 VM at 52 GB (usable slightly under the cap after WSL overhead). The Q8 pack loads as **36.0 GiB** (boot log `cuda0=21.2GiB ram=14.8GiB`): 21.2 GiB on the card, 14.8 GiB pinned in host RAM, **not 52 GB**; the 52 GB is the VM ceiling, not pack usage. At 1M context the k8v4 KV cache is fully VRAM-resident through elastic lending: k8v4 has no streamed form (`src/models/qwen4exp/cli/options.cpp:131` rejects `--kv k8v4` with `--kv-resident`), and the elastic KV lends the expert cache's tail to the sessions (`src/models/qwen4exp/load/cache_size.cpp:205-215`), so a lent slot is a CPU miss. The decode drop at depth is therefore KV-versus-expert arbitration, plus a likely cold expert cache after prefill, not RAM streaming. The full 1M footprint stays within the VM's 52 GB limit plus the card's 24 GiB. Storage: two NVMe Samsungs (990 PRO 2 TB + 256 GB); **no rotational disk exists**. The boot warning "n-gram table on a rotational disk (sdd)" is a WSL2 virtual-block `rota=1` artifact (measured: 2.0 GB/s sequential from the volume; verdict: keep `--ple-io direct`).
 - **Container**: `fedora:43` + CUDA 13.2 toolchain; image `halocline:qwen4-a3b` = `756f4e06bc48` (built 2026-12-09 from `b2ab63b`, includes `libswscale-free` for video). Rollback tags retained: `qwen4-a3b-preffmpeg` (`65dc2126`), `qwen4-a3b-aefd39d` (`5293c3c9`).
 - **Pack**: `Qwen4-35B-A3B-UD-Q8_K_XL-vision.halo`, 65,808,413,082 B, volume `halo-data`, verified byte-exact at build (17-section verify).
 - **Serving config** (`full-1m.json`, strict-parser validated, lint-preflighted): `max-context 1048576`, `kv k8v4`, `spec 8`, `prefill auto`, `vision dynamic`, `vision-weights on-demand`, `ram-reserve-mib 2048`, `conversation-cache-mib 2048` + `conversation-cache-disk-mib 49152` + explicit `conversation-cache-dir`, `idle-sleep 900`, and `expert-profile-save` to a learned expert-placement profile.
@@ -82,7 +82,7 @@ Context: the declared band is 8,423–11,338 t/s @16K and 12,090–12,122 t/s @6
 - **1M needle: RETRIEVED.** Codeword `BLUE-HERON-7741` at ~750K depth inside 900,065 tokens; the answer was exactly the codeword (completion=32, finish=stop, wall 149.6 s).
 - **Re-run note (raw log).** The 12-09 probe's server log was lost to a container restart before it could be committed. On 12-10 the exact probe was re-run (same 900,065-token prompt, codeword `BLUE-HERON-7741` at ~750K, greedy, cold cache) and retrieved the codeword again, at 6,103 t/s prefill / 75.9 t/s decode (drafts 88%, expert-cache hit 54.5%, wall 148.3 s). Against the 12-09 figures (6,062 / 71.0 t/s) that is prefill within 0.7% and decode +7% at n=32 (statistically thin): it did **not** materially diverge; the re-run confirms the 12-09 numbers within run-to-run range. The re-run's server log and response are committed under `raw/`.
 
-### 3.3 Quality vs the arithmetic floor: both KV arms, head-to-head
+### 3.3 Quality at depth: both KV arms, head-to-head
 
 | Depth | Arm | Mean KLD | SE | Median | p99 | max | top-1 | NLL−base |
 |---|---|---|---|---|---|---|---|---|
@@ -91,7 +91,7 @@ Context: the declared band is 8,423–11,338 t/s @16K and 12,090–12,122 t/s @6
 | 261,616 | int8 (main) | 0.010962 | 0.00059 | 0.00397 | 0.1197 | 0.5140 | 95.36% | −0.0013 |
 | 261,616 | **k8v4 (cand)** | 0.016574 | 0.00095 | 0.00555 | 0.1687 | 0.9834 | 95.46% | −0.0007 |
 
-The documented floor: *any* change to arithmetic costs ~0.0175 mean KLD against a same-weights llama.cpp base (issue #42, `evals/2026-12-07/a3b-q8kxl-same-weights`). That figure is the **spread between arithmetic arms, not an allowance**: both arms sitting below it does not make their difference free. **Both arms do sit at or below it at both depths, and the k8v4-over-int8 paired delta (+0.0032 @32K / +0.0056 @262K, z 6.74 / 6.87) is a real, significant cost on top of the format choice.** k8v4's median is flat with depth (0.0056→0.0055); its mean's rise is tail-only (p99 0.12→0.17, max 0.31→0.98). int8's is flatter still (growth 1.06× vs k8v4's 1.22×); the depth-growth difference is quantified in §3.5.
+The documented arithmetic floor (~0.0175 mean KLD, issue #42, `evals/2026-12-07/a3b-q8kxl-same-weights`) was measured on 512-token wikitext-2 chunks; these depth runs use wikitext-103 at 32K and deeper, so the two are not directly comparable (int8's depth KLD at 32K, 0.0103, is about half of Halocline int8 against the same-weights base at 512-token windows, 0.0198, plausibly from lower predictive entropy deep in a document, and unverified). **TODO: a depth-matched, document-matched floor (main against the reference at the same depth and documents) is the right anchor; until then the 0.0175 / 0.0198 figures are not a valid comparison for these runs.** The k8v4-over-int8 paired delta (+0.0032 @32K / +0.0056 @262K) is a cost on top of the format choice; the direction is credible, the confidence pending a per-window recompute (§3.5). k8v4's median is flat with depth (0.0056→0.0055); its mean's rise is tail-only (p99 0.12→0.17, max 0.31→0.98). int8's is flatter still (growth 1.06× vs k8v4's 1.22×); the depth-growth difference is quantified in §3.5.
 
 ### 3.4 Loops at depth (greedy, seeds 0–3, max-new 2048, 16 generations/arm/bucket)
 
@@ -115,7 +115,7 @@ Pair verdicts (candidate − reference, bootstrap 95% over 4 prompts/bucket; pro
 | 261,616 | seq_rep_4 | −0.086 | [−0.294, +0.093] | ≤ +0.02 | inconclusive (n=4 CI spans the bar; point favors k8v4) |
 | 261,616 | distinct_4 | **+0.026** | n/a | ≤ 0.02 drop | PASS |
 
-**Reading:** k8v4 never degenerates worse than the fp16 reference on loop_rate: its point estimates favor it at both depths, and at 262K the improvement is statistically clean (−25 pp, upper bound −0.0625). The three unresolved verdicts are **inconclusive, not failures**: at 4 prompts/bucket the bootstrap interval spans ±0.1–0.3 even for a zero delta, so a 0.02 bar cannot be reached either way; "FAIL" there would mean *not resolved*, not *worse* (the 32K seq_rep_4 point sits above the limit with a CI that includes zero; the 32K loop_rate and 262K seq_rep_4 CIs straddle zero). Prompts ≥ 16 per bucket resolves all three; that rule is issue #75. The absolute 44–69% rates belong to greedy×wikitext (the reference arm mirrors them), not to any KV format; the serving stack samples (temp 1.0 / top_p 0.95 / top_k 20) and §3.2's healthy generations confirm it. Micro-signal, flagged not chased: where k8v4 does loop, onset is earlier (~430–447 tokens vs ~800) but total looping is lower at depth.
+**Reading:** k8v4 never degenerates worse than the fp16 reference on loop_rate: its point estimates favor it at both depths, and at 262K the improvement is statistically clean (−25 pp, upper bound −0.0625). The three unresolved verdicts are **inconclusive, not failures**: at 4 prompts/bucket the bootstrap interval spans ±0.1–0.3 even for a zero delta, so a 0.02 bar cannot be reached either way; "FAIL" there would mean *not resolved*, not *worse* (the 32K seq_rep_4 point sits above the limit with a CI that includes zero; the 32K loop_rate and 262K seq_rep_4 CIs straddle zero). Prompts ≥ 16 per bucket resolves all three; that rule is issue #75. The absolute 44–69% rates belong to greedy×wikitext (the reference arm mirrors them), not to any KV format; the serving stack samples (temp 1.0 / top_p 0.95 / top_k 20) and §3.2's healthy generations confirm it. The loop_rate flag is **saturated** here (44–69% in both arms), so these verdicts are inconclusive and the continuous metrics carry the signal. The onset figure (~430–447 tokens for k8v4 vs ~800 for fp16) is a mean conditioned on looping, biased when the loop rates differ, and with 4 prompts it may be selection noise; a Kaplan–Meier survival curve is the proper redo, flagged not chased.
 
 ### 3.5 Formal pair verdict k8v4 vs int8: the FAIL, and what it actually means
 
@@ -131,13 +131,13 @@ Pair verdicts (candidate − reference, bootstrap 95% over 4 prompts/bucket; pro
 | depth_top1 (lo95) | 261,616 | −0.71 pp | −0.25 pp | FAIL |
 | depth_growth (32K→262K) | n/a | 1.152 (cand 1.224 / ref 1.062) | ≤ 1.10 | FAIL |
 
-**Verdict: FAIL (7 checks), and it is real, not noise:** the mean-KLD deltas are z = 6.74 (32K) and 6.87 (262K). k8v4 costs **+0.0032 @32K / +0.0056 @262K mean KLD over int8** (0.01354 vs 0.01032; 0.01657 vs 0.01096), its error grows faster with depth (1.22× vs 1.06×), and its p99 delta exceeds the 10% tail allowance. Row-level: argmax positions differing from int8 are 103 of 2,048 @32K (0 rows byte-identical) and 109 of 2,048 @262K (2 rows byte-identical), expected across formats.
+**Verdict: FAIL (7 checks):** k8v4 costs **+0.0032 @32K / +0.0056 @262K mean KLD over int8** (0.01354 vs 0.01032; 0.01657 vs 0.01096), its error grows faster with depth (1.22× vs 1.06×), and its p99 delta exceeds the 10% tail allowance. The direction is credible and matches the model's known sensitivity to V precision; the confidence is not yet established. The printed z (6.74 / 6.87) treats the 2,048 rows per depth as independent, but they are four contiguous 512-token windows, so clustering inflates them: at an intra-window correlation of 0.02 the design effect is about 11 and the true z is near 2.0, at 0.1 it is near 0.9. The honest follow-up is a per-window recompute (four paired means, t with 3 df); `rows.tsv` is not committed, so it cannot be redone from the PR alone. Row-level: argmax positions differing from int8 are 103 of 2,048 @32K (0 rows byte-identical) and 109 of 2,048 @262K (2 rows byte-identical), expected across formats.
 
 **The honest context, in four parts:**
-1. **Absolute levels stay inside the envelope.** Both arms sit at/below the 0.0175 arithmetic floor (§3.3); the 0.0011 limit is a *relative* yardstick ("what int8 already costs over fp16 at 512 tokens", evals/2026-12-07): k8v4-over-int8 at depth costs 3–5× that yardstick, which is a real statement about format distance, not about leaving the floor.
+1. **The paired delta is the statement, not the floor.** The 0.0175 arithmetic floor was measured at 512-token windows on another corpus and is not a valid anchor for these depth runs (§3.3); the 0.0011 limit is a *relative* yardstick ("what int8 already costs over fp16 at 512 tokens", evals/2026-12-07): k8v4-over-int8 at depth costs 3–5× that yardstick, which is a statement about format distance.
 2. **Depth top-1 is equal-or-better.** Point estimates: −1.27 pp @32K but **+0.10 pp @262K** (k8v4 ahead at depth); the FAILs ride the lo95 bounds at n=2,048 rows.
 3. **The limits are provisional by their own definition**: thresholds.json: "the limit must be recalibrated as docs/longctx-gates.md says before it blocks a merge", pending the first on-card main baseline. **This run is that baseline** (int8 on card: 0.0103/0.0110). The recalibration conversation the docs prescribe is now data-rich.
-4. **The deployment reality the gate prices:** int8 does not fit 1M on this card with expert residency (derived ≈13.9 GiB KV vs k8v4's measured 10.7 GiB ceiling; fp16's 23.4 GiB "does not fit" per the 500K table); q4_0 fits but carries 2–3× int8's divergence against the fp16 reference, with a heavier tail (evals/2026-12-04; int8's own divergence is 0.097 @250K). **k8v4 is the only quality format that makes 1M possible on one 4090, and this gate now prices exactly what that choice costs: +0.003–0.006 mean KLD over int8, inside the floor envelope, equal-or-better top-1 at depth, significantly fewer loops at 262K.**
+4. **The deployment reality the gate prices:** int8 does not fit 1M on this card with expert residency (derived ≈13.9 GiB KV vs k8v4's ~10.7 GiB ceiling; fp16's 23.4 GiB "does not fit" per the 500K table); q4_0 fits but carries 2–3× int8's divergence against the fp16 reference, with a heavier tail (evals/2026-12-04; int8's own divergence is 0.097 @250K). **k8v4 is the only quality format that makes 1M possible on one 4090, and this gate now prices exactly what that choice costs: +0.003–0.006 mean KLD over int8, equal-or-better top-1 at depth, significantly fewer loops at 262K.**
 
 **Formal gate: FAIL vs provisional limits. Deployment verdict: k8v4 remains the right choice for full1m: the FAILs reflect the cost of a necessary format choice, and the limits await the recalibration the docs prescribe. Verified: re-running the gate with the proposed limits flips all 7 KLD checks to PASS with calibration margins (the proposed limits and this verification are detailed in issue #76); the loops block stays byte-identical by design; its three checks are *inconclusive* at n=4 (resolution artifacts, not failures), and the fix is prompts ≥ 16, not limit values.**
 
@@ -146,7 +146,7 @@ Pair verdicts (candidate − reference, bootstrap 95% over 4 prompts/bucket; pro
 - **Vision**: smoke passed (red square → "Red", 1 s, prompt=47 = image tokenized). `vision-weights on-demand`: 869 MiB back at idle, ~370 ms per first-image (docs/configuration/index.md L181). Gotcha recorded: xhigh reasoning consumes `max_tokens` first, so the cap must cover thinking + answer.
 - **Video**: **on**: `video on, FFmpeg 7 (libavformat 61.7.103)` after adding `libswscale-free` (the one Fedora `*-free` split the base image lacked; the engine dlopens the four libs at runtime, docs/platforms.md L48-52). NVDEC would need a nonfree custom build; CPU fallback gives identical pixels (L54-55). Video routing is a client-side limitation (the harness maps text+image only), not a Halocline one.
 
-### 3.7 Operational durability — moved to issue #77
+### 3.7 Operational durability (moved to issue #77)
 
 The durability observations (park/restore across a full machine reboot, the `conversation-cache-dir` fix, learned expert placement, self-recovering gate windows, idle-sleep) live in issue #77, so this eval dir stays a focused KLD eval.
 
@@ -163,7 +163,7 @@ Rows are comparable only within the same base and window class; the base column 
 | Halocline Q8, int8 KV, vs same-weights Q8 base | same-weights Q8 base | 512 rows @ 32,768 | 0.01032 | §3.3, this report |
 | Halocline Q8, int8 KV, vs same-weights Q8 base | same-weights Q8 base | 512 rows @ 261,616 | 0.01096 | §3.3, this report |
 | Halocline Q8, k8v4, vs same-weights Q8 base | same-weights Q8 base | 512 rows @ 32,768 / 261,616 | 0.01354 / 0.01657 | §3.3, this report |
-| Arithmetic-change floor, Q8 same weights | same-weights Q8 base | 512-token window | ~0.0175 | issue #42 |
+| Arithmetic-change floor, Q8 same weights | same-weights Q8 base | 512-token window | ~0.0175 | issue #42; **512-token, not depth-matched (§3.3)** |
 
 | Measurement | This rig (Q8_K_XL, k8v4, WSL2 container) | Published | Source |
 |---|---:|---:|---|
@@ -182,7 +182,7 @@ Published A3B speeds come from IQ4_XS/int8 arms on bare-metal Linux; this rig is
 | k8v4 | 816 | 10.7 GiB (measured ceiling) | 93% | 12/12 argmax @250K; pair Δ vs int8 +0.0032/+0.0056 (§3.5) |
 | q4_0 | ~528 | 7.3 GiB | 98% | 2–3× int8's divergence vs fp16, heavier tail (int8 0.097 @250K) |
 
-Residency and probe columns from `evals/2026-12-04` (IQ4_XS pack); B/cell from the engine's own help; the 1M GiB figures: k8v4 measured here, int8 derived by ratio, fp16 from the published 500K table.
+Residency and probe columns from `evals/2026-12-04` (IQ4_XS pack); B/cell from the engine's own help; the 1M GiB figures: k8v4 derived here from the measured 816 B/cell, int8 derived by ratio, fp16 from the published 500K table.
 
 ### 3.9 Averages and charts, compiled from the logged runs
 
@@ -221,7 +221,7 @@ Prefill (t/s) vs depth                      Decode (t/s) vs context depth
       (cold prefill sags ~35% from 145K to 900K; decode sags with context depth and
        cold single-request state - the two curves are the cost of the depth band)
 
-KLD mean vs depth (same-weights Q8 base; floor 0.0175 from issue #42)
+KLD mean vs depth (same-weights Q8 base; floor 0.0175 from issue #42, a 512-token / not-depth-matched reference)
  0.0175 - - - - - - - - - - - - - - - - - - - - - - floor (arithmetic-change) - - - -
  0.0160 |                                  k8v4 *0.01657
  0.0140 |                    k8v4 *0.01354
@@ -230,7 +230,7 @@ KLD mean vs depth (same-weights Q8 base; floor 0.0175 from issue #42)
  0.0080 |
        +------------------+------------------+
              32,768             261,616
-       (both arms at or below the floor at both depths; k8v4 grows faster with depth)
+       (the 0.0175 floor is a 512-token window on another corpus, not a depth-matched anchor (§3.3); k8v4 grows faster with depth)
 
 Loops loop_rate (greedy, seeds 0-3, 16 generations per arm per bucket)
  32,768   fp16 0.5625  ██████████████████████
@@ -248,19 +248,20 @@ This rig's CPU (Ryzen 9 9950X3D) has AVX-512; the repository's reference (i9-149
 
 ## 4. The k8v4 recommendation (for the project's docs)
 
-`full1m` + `lanes` profiles serve k8v4 (quality-first at depth); `balanced` keeps int8 (the eval's 262K sweet spot); `balanced-fp16` is the correctness reference where physics allows (≤262K). "K is the sensitive half" (docs/models/qwen4-a3b.md L148): exact-int8 K keeps attention scores precise; Hadamard-rotated 4-bit V is the safe half to compress. q4_0 remains the speed-first option (99.5% residency, 135.6 t/s @500K) at 2–3× the KV error. **This report adds the full price tag: at 1M on one 4090, k8v4 delivers 6,062 t/s prefill, 71 t/s decode, perfect RULER retrieval to 262K, exact needle retrieval at ~750K, KLD at-or-below the arithmetic floor, significantly fewer greedy loops than fp16 at 262K, at a measured +0.003–0.006 mean-KLD cost over int8 that the provisional limits flag and the docs' recalibration path will judge.**
+`full1m` + `lanes` profiles serve k8v4 (quality-first at depth); `balanced` keeps int8 (the eval's 262K sweet spot); `balanced-fp16` is the correctness reference where physics allows (≤262K). "K is the sensitive half" (docs/models/qwen4-a3b.md L148): exact-int8 K keeps attention scores precise; Hadamard-rotated 4-bit V is the safe half to compress. q4_0 remains the speed-first option (99.5% residency, 135.6 t/s @500K) at 2–3× the KV error. **This report adds the full price tag: at ~900K depth on one 4090, k8v4 delivers 6,062 t/s prefill, 71 t/s decode, perfect RULER retrieval to 262K, exact needle retrieval at ~750K, significantly fewer greedy loops than fp16 at 262K, at a measured +0.003–0.006 mean-KLD cost over int8 that the provisional limits flag and the docs' recalibration path will judge.**
 
 ## 5. Caveats (the honesty clause)
 
 1. RULER ran `--samples 1` (45 cases, fixed seed, greedy), a deployment validation, not a merge gate; the default 4-sample protocol (~180 cases) is a follow-up.
-2. Gate depths cap at 261,616 (profile context 262,144); the 1M band is proven by probe, not by gate; upstream has no 1M gate either (500K is its ceiling).
-3. Decode @900K is n=32 tokens (the probe's answer length), directionally solid, statistically thin; a long-generation decode benchmark at depth is a follow-up.
+2. Gate depths cap at 261,616 (profile context 262,144); the 1M band is proven by probe, not by gate. The deepest prompt actually run was 900,065 tokens, and the `--kv-resident` 1M pilot is unrun (k8v4 rejects that path, `options.cpp:131`); upstream has no 1M gate either (500K is its ceiling).
+3. Decode @900K is n=32 tokens (the probe's answer length), directionally solid, statistically thin; the warm 766-838K band decodes at 110.1 t/s (n=12) for context, and a long-generation decode benchmark at depth (≥256 tokens per point, both hit rates reported) is a follow-up.
 4. The KLD tail/growth attribution is quantified but not isolated: k8v4 grows 1.22× vs int8's 1.06× from 32K→262K; whether that is V-drift accumulation or a QSA-selection interaction needs the routes gate or synthetic-tensor probes (the fp8-vs-int8 synthetic pattern, evals/2026-12-09).
 5. All thresholds are `provisional`: this validation *is* the first on-card calibration data; the FAILs in §3.5 are against limits the docs themselves say must be recalibrated before blocking anything.
 6. Prefill probes measured through the server path (chat API), not engine-only `halo generate`.
-7. The 1M prefill/decode numbers are this rig's first: single card, single pack, WSL2 container; a second rig would firm them.
+7. The deep-context (~900K) prefill/decode numbers are this rig's first: single card, single pack, WSL2 container; a second rig would firm them.
 8. Loops' absolute rates (44–69%, both arms) are the greedy×wikitext setup's pathology; the deployment stack samples, and §3.2's retrievals confirm healthy generation. The gate's job is the format delta, and k8v4's delta is equal-or-better.
 9. The pair gate's "main" = the profile's served KV (int8). For upstream merge purposes the §3.5 FAILs matter under provisional limits; for this deployment they price a necessary choice. Both readings are reported; neither is hidden.
+10. The 1M quality evidence is thin and should be read as such: one codeword at ~750K, RULER on the default noise haystack (the needle is the only non-repeating content, so a lexical indexer finds it trivially), and the 92% MTP acceptance measured on filler, which inflates it. There is no KLD, RULER or loop data past 262K.
 
 ## 6. Reproduction
 
@@ -302,7 +303,7 @@ Integrity record (sha256, computed 2026-12-10; the committed files match these, 
 | bases/…depth32768-w512-c4.kld | `7b763b1ebd9e75067cc08c8be6078c9886a9596b90294f9ae447f5d8b373e7a6` |
 | gates/ruler-k8v4-20261209/cases.jsonl | `6f2d2e8890a7dd8daa192c6c1b70a3a50c2bed2513a736c299f92603347b8b21` |
 
-## 8. Ops lessons for running these gates — moved to issue #77
+## 8. Ops lessons for running these gates (moved to issue #77)
 
 The gate-run ops lessons (CRLF patches, buffered logs, the strict config parser, `conversation-cache-dir`, treating a formal gate FAIL as data) live in issue #77.
 
