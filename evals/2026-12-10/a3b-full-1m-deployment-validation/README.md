@@ -1,6 +1,8 @@
 # Halocline on one RTX 4090: a full deployment validation
 ## Qwen4-35B-A3B UD-Q8_K_XL served at its native 1,048,576: measurements, gates, and operational evidence
 
+> A contributor's run on the author's own RTX 4090 and WSL2 host, not a maintainer run. The figures are the author's report until reproduced here.
+
 *Date: 2026-12-10 · Engine: Halocline 0.5.0 @ `b2ab63b` · Pack: `Qwen4-35B-A3B-UD-Q8_K_XL-vision.halo`, 65,808,413,082 B (hash-verified) · Card: RTX 4090 24 GB (sm_89) · Host: 64 GB RAM (WSL2 VM capped at 52 GB), NVMe-only storage*
 
 Every number below names its run, its command, or its artifact path. Where the formal gates disagree with the deployment verdict, both are reported: the project's own law ("cite the run", "flag odd numbers") applied to itself.
